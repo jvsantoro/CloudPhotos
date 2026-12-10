@@ -32,8 +32,8 @@ photos and videos to **your own free Backblaze B2 cloud storage**.
 ## Building the APK
 ### Option A — GitHub builds it for you (no computer needed)
 1. Put this folder in a GitHub repository (it includes `.github/workflows/build.yml`).
-2. Every push builds the app. Open the repo's **Actions** tab → latest run → download **CloudPhotos-apk**.
-3. Unzip it on your phone and open `app-release.apk`. Allow "install unknown apps" when asked.
+2. Every push builds the app and publishes it under the repo's **Releases → Latest build**.
+3. On your phone, open that release and tap **CloudPhotos.apk**. Allow "install unknown apps" when asked.
 
 ### Option B — Android Studio
 Open this folder in Android Studio, then **Build → Build APK(s)**, or run `./gradlew assembleRelease`.
