@@ -14,6 +14,8 @@ android {
         targetSdk = 35
         versionCode = 5
         versionName = "1.4"
+        // Modern Android phones all use 64-bit ARM; leaving out the others keeps the APK small.
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     // A fixed key so every build can be installed over the previous one.
