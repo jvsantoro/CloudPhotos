@@ -78,6 +78,17 @@ fun PhoneScreen(vm: MainViewModel, state: UiState, modifier: Modifier) {
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         vm.onPermission(granted())
     }
+    // Ask once for notifications, so backup progress can be shown while the app is in the background.
+    // The backup runs either way.
+    var pendingBackup by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        pendingBackup?.invoke(); pendingBackup = null
+    }
+    fun startBackup(action: () -> Unit) {
+        val needAsk = Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (needAsk) { pendingBackup = action; notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) } else action()
+    }
     // Re-check permission and reload phone photos every time the app comes to the front.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
@@ -112,7 +123,7 @@ fun PhoneScreen(vm: MainViewModel, state: UiState, modifier: Modifier) {
                 title = { Text("${selected.size} selected") },
                 navigationIcon = { IconButton({ selected = emptySet() }) { Icon(Icons.Default.Close, "Clear selection") } },
                 actions = {
-                    IconButton({ vm.backupSelected(selected); selected = emptySet() }) { Icon(Icons.Default.CloudUpload, "Back up") }
+                    IconButton({ val ids = selected; startBackup { vm.backupSelected(ids) }; selected = emptySet() }) { Icon(Icons.Default.CloudUpload, "Back up") }
                     IconButton({ toDelete = safe }, enabled = safe.isNotEmpty()) {
                         Icon(Icons.Default.CleaningServices, "Free up space")
                     }
@@ -139,16 +150,19 @@ fun PhoneScreen(vm: MainViewModel, state: UiState, modifier: Modifier) {
                 )
                 if (state.backup.running) {
                     val b = state.backup
-                    if (b.total > 0) {
+                    if (b.waiting) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text("Paused — will continue by itself in a moment (or when you're back online)", style = MaterialTheme.typography.bodySmall)
+                    } else if (b.total > 0) {
                         LinearProgressIndicator(progress = { b.done.toFloat() / b.total }, modifier = Modifier.fillMaxWidth())
                         Text("Backing up ${b.done} of ${b.total}…", style = MaterialTheme.typography.bodySmall)
                     } else {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text("Preparing backup… (waits for an internet connection)", style = MaterialTheme.typography.bodySmall)
+                        Text("Checking what needs backing up…", style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button({ vm.backupAll() }, enabled = !state.backup.running && state.remoteLoaded && backed < total) {
+                    Button({ startBackup { vm.backupAll() } }, enabled = !state.backup.running && state.remoteLoaded && backed < total) {
                         Icon(Icons.Default.CloudUpload, null); Text("  Back up now")
                     }
                     FilledTonalButton({ toDelete = candidates }, enabled = candidates.isNotEmpty() && !state.backup.running) {

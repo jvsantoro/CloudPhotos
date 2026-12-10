@@ -23,7 +23,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class BackupProgress(val running: Boolean, val done: Int, val total: Int)
+/** [waiting] means the backup is paused and will resume by itself (e.g. no connection yet). */
+data class BackupProgress(val running: Boolean, val done: Int, val total: Int, val waiting: Boolean = false)
 
 data class UiState(
     val configured: Boolean = false,
@@ -65,7 +66,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val running = info.state == WorkInfo.State.RUNNING || info.state == WorkInfo.State.ENQUEUED
                 val p = info.progress
                 _state.update {
-                    it.copy(backup = BackupProgress(running, p.getInt(BackupWorker.KEY_DONE, 0), p.getInt(BackupWorker.KEY_TOTAL, 0)))
+                    it.copy(backup = BackupProgress(running, p.getInt(BackupWorker.KEY_DONE, 0), p.getInt(BackupWorker.KEY_TOTAL, 0), info.state == WorkInfo.State.ENQUEUED && info.runAttemptCount > 0))
                 }
                 if (wasRunning && info.state.isFinished) {
                     when (info.state) {
