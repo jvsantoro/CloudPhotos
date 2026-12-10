@@ -11,6 +11,7 @@ import com.cloudphotos.app.CloudPhotosApp
 import com.cloudphotos.app.data.B2Client
 import com.cloudphotos.app.data.B2Credentials
 import com.cloudphotos.app.data.BackupWorker
+import com.cloudphotos.app.data.IndexWorker
 import com.cloudphotos.app.data.LocalMedia
 import com.cloudphotos.app.data.LocalMediaSource
 import com.cloudphotos.app.data.RemotePhoto
@@ -37,6 +38,11 @@ data class BackupProgress(
     val foregroundError: String? = null,
 )
 
+/** Cloud tab search. [month] is 1–12; null means any. All words in [query] must match. */
+data class CloudFilter(val query: String = "", val year: Int? = null, val month: Int? = null) {
+    val active get() = query.isNotBlank() || year != null || month != null
+}
+
 data class UiState(
     val configured: Boolean = false,
     val hasPermission: Boolean = false,
@@ -49,12 +55,15 @@ data class UiState(
     val backup: BackupProgress = BackupProgress(false, 0, 0),
     val session: B2Client.Session? = null,
     val autoBackup: Boolean = false,
+    val filter: CloudFilter = CloudFilter(),
+    val indexedCount: Int = 0,          // cloud photos made searchable so far
     val wifiOnly: Boolean = true,
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = (app as CloudPhotosApp).repository
     private val settings = repo.settings
+    private val index = (app as CloudPhotosApp).searchIndex
 
     private val _state = MutableStateFlow(
         UiState(
@@ -69,7 +78,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val messages = _messages.asSharedFlow()
 
     init {
-        if (_state.value.configured) refreshRemote()
+        if (_state.value.configured) {
+            refreshRemote()
+            IndexWorker.enqueue(app)
+        }
+        viewModelScope.launch { index.count.collect { n -> _state.update { it.copy(indexedCount = n) } } }
         viewModelScope.launch {
             var wasRunning = false
             WorkManager.getInstance(app).getWorkInfosForUniqueWorkFlow(BackupWorker.MANUAL).collect { infos ->
@@ -131,6 +144,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val s = repo.b2.session(force = true)
                 _state.update { it.copy(configured = true, session = s) }
                 say("Connected to bucket \"${s.bucketName}\"")
+                IndexWorker.enqueue(getApplication<Application>())
                 refreshRemote()
                 onDone(true)
             } catch (e: Exception) {
@@ -229,7 +243,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteRemote(items: List<RemotePhoto>) = runBusy("Deleting ${items.size} from cloud…") {
         var n = 0
-        for (p in items) { repo.delete(p); n++ }
+        for (p in items) { repo.delete(p); index.remove(p.fileName); n++ }
         val ids = items.map { it.fileId }.toSet()
         _state.update { st -> st.copy(remote = st.remote.filterNot { it.fileId in ids }) }
         recomputeBackedUp()
@@ -264,6 +278,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openVideo(p: RemotePhoto, onReady: (String) -> Unit) = runBusy("Opening video…") {
         onReady(repo.b2.shareLink(p.fileName, seconds = 3600))
+    }
+
+    // ---- search ----
+
+    fun setFilter(f: CloudFilter) = _state.update { it.copy(filter = f) }
+
+    /** Cloud photos matching the search (all of them when no search is set). */
+    fun visibleRemote(s: UiState): List<RemotePhoto> {
+        val f = s.filter
+        if (!f.active) return s.remote
+        val words = f.query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val cal = java.util.Calendar.getInstance()
+        return s.remote.filter { p ->
+            cal.timeInMillis = p.takenMillis
+            (f.year == null || cal.get(java.util.Calendar.YEAR) == f.year) &&
+                (f.month == null || cal.get(java.util.Calendar.MONTH) + 1 == f.month) &&
+                (words.isEmpty() || run {
+                    val text = (index.get(p.fileName) ?: "") + " " + p.displayName.lowercase()
+                    words.all { text.contains(it) }
+                })
+        }
+    }
+
+    /** Years that have cloud photos, newest first. */
+    fun cloudYears(s: UiState): List<Int> {
+        val cal = java.util.Calendar.getInstance()
+        return s.remote.map { cal.timeInMillis = it.takenMillis; cal.get(java.util.Calendar.YEAR) }.distinct().sortedDescending()
     }
 
     fun thumbUrl(p: RemotePhoto): String? {

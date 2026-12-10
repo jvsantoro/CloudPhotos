@@ -21,8 +21,16 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,16 +55,26 @@ import com.cloudphotos.app.data.RemotePhoto
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun CloudScreen(vm: MainViewModel, state: UiState, modifier: Modifier, onOpen: (Int) -> Unit) {
+fun CloudScreen(vm: MainViewModel, state: UiState, visible: List<RemotePhoto>, modifier: Modifier, onOpen: (Int) -> Unit) {
     val ctx = LocalContext.current
     var selected by remember { mutableStateOf(setOf<String>()) }
     var confirmDelete by remember { mutableStateOf<List<RemotePhoto>?>(null) }
     val selItems = state.remote.filter { it.fileId in selected }
-    val indexOf = remember(state.remote) { state.remote.withIndex().associate { it.value.fileId to it.index } }
+    val indexOf = remember(visible) { visible.withIndex().associate { it.value.fileId to it.index } }
+    var showSearch by rememberSaveable { mutableStateOf(state.filter.active) }
 
     Column(modifier.fillMaxSize()) {
         if (selected.isEmpty()) {
-            TopAppBar(title = { Text("Cloud") })
+            TopAppBar(
+                title = { Text("Cloud") },
+                actions = {
+                    IconButton({
+                        if (showSearch) vm.setFilter(CloudFilter())   // closing search clears it
+                        showSearch = !showSearch
+                    }) { Icon(if (showSearch) Icons.Default.SearchOff else Icons.Default.Search, "Search") }
+                },
+            )
+            if (showSearch) SearchBar(vm, state, visible.size)
         } else {
             TopAppBar(
                 title = { Text("${selected.size} selected") },
@@ -78,13 +97,18 @@ fun CloudScreen(vm: MainViewModel, state: UiState, modifier: Modifier, onOpen: (
         }
 
         PullToRefreshBox(isRefreshing = state.loadingRemote, onRefresh = { vm.refreshRemote() }, modifier = Modifier.fillMaxSize()) {
+            if (state.remoteLoaded && state.remote.isNotEmpty() && visible.isEmpty()) {
+                Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("No photos match your search.")
+                }
+            }
             if (state.remoteLoaded && state.remote.isEmpty()) {
                 Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("Nothing backed up yet.")
                     Text("Go to “On phone” and tap Back up now.", style = MaterialTheme.typography.bodySmall)
                 }
             }
-            val sections = remember(state.remote) { groupByMonth(state.remote) { it.takenMillis } }
+            val sections = remember(visible) { groupByMonth(visible) { it.takenMillis } }
             val token = state.session?.token
             LazyVerticalGrid(GridCells.Adaptive(100.dp), Modifier.fillMaxSize()) {
                 sections.forEach { (month, group) ->
@@ -122,5 +146,71 @@ fun CloudScreen(vm: MainViewModel, state: UiState, modifier: Modifier, onOpen: (
             confirmButton = { TextButton({ vm.deleteRemote(items); confirmDelete = null; selected = emptySet() }) { Text("Delete") } },
             dismissButton = { TextButton({ confirmDelete = null }) { Text("Cancel") } },
         )
+    }
+}
+
+private val MONTHS = listOf(
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+/** Keyword box plus Year and Month pickers; any combination works. */
+@Composable
+private fun SearchBar(vm: MainViewModel, state: UiState, resultCount: Int) {
+    val f = state.filter
+    val years = remember(state.remote) { vm.cloudYears(state) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        OutlinedTextField(
+            value = f.query,
+            onValueChange = { vm.setFilter(f.copy(query = it)) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("Search: dog, beach, Christmas, receipt…") },
+            leadingIcon = { Icon(Icons.Default.Search, null) },
+            trailingIcon = {
+                if (f.query.isNotEmpty()) IconButton({ vm.setFilter(f.copy(query = "")) }) { Icon(Icons.Default.Close, "Clear") }
+            },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            PickerChip(
+                label = f.year?.toString() ?: "Any year",
+                selected = f.year != null,
+                options = listOf("Any year") + years.map { it.toString() },
+            ) { i -> vm.setFilter(f.copy(year = if (i == 0) null else years[i - 1])) }
+            PickerChip(
+                label = f.month?.let { MONTHS[it - 1] } ?: "Any month",
+                selected = f.month != null,
+                options = listOf("Any month") + MONTHS,
+            ) { i -> vm.setFilter(f.copy(month = if (i == 0) null else i)) }
+            if (f.active) TextButton({ vm.setFilter(CloudFilter()) }) { Text("Clear all") }
+        }
+        if (f.active) Text("$resultCount found", style = MaterialTheme.typography.bodySmall)
+        val total = state.remote.size
+        if (f.query.isNotBlank() && total > 0 && state.indexedCount < total) {
+            Text(
+                "Still learning what's in your photos: ${state.indexedCount.coerceAtMost(total)} of $total done. " +
+                    "Runs on Wi-Fi; until it finishes, some matches may be missing.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PickerChip(label: String, selected: Boolean, options: List<String>, onPick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        FilterChip(
+            selected = selected,
+            onClick = { open = true },
+            label = { Text(label) },
+            trailingIcon = { Icon(Icons.Default.ArrowDropDown, null) },
+        )
+        DropdownMenu(open, { open = false }) {
+            options.forEachIndexed { i, o ->
+                DropdownMenuItem(text = { Text(o) }, onClick = { open = false; onPick(i) })
+            }
+        }
     }
 }

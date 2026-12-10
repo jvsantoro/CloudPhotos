@@ -41,6 +41,9 @@ fun AppRoot(vm: MainViewModel) {
         return
     }
 
+    // Cloud photos matching the current search; the grid and the full-screen viewer both use it.
+    val visible = remember(state.remote, state.filter, state.indexedCount) { vm.visibleRemote(state) }
+
     Box(Modifier.fillMaxSize()) {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
@@ -55,13 +58,13 @@ fun AppRoot(vm: MainViewModel) {
             val m = Modifier.padding(pad)
             when (tab) {
                 0 -> PhoneScreen(vm, state, m)
-                1 -> CloudScreen(vm, state, m, onOpen = { viewerIndex = it })
+                1 -> CloudScreen(vm, state, visible, m, onOpen = { viewerIndex = it })
                 else -> SettingsScreen(vm, state, m)
             }
         }
-        if (viewerIndex >= 0 && state.remote.isNotEmpty()) {
+        if (viewerIndex >= 0 && visible.isNotEmpty()) {
             BackHandler { viewerIndex = -1 }
-            ViewerScreen(vm, state, viewerIndex.coerceAtMost(state.remote.lastIndex), onClose = { viewerIndex = -1 })
+            ViewerScreen(vm, state, visible, viewerIndex.coerceAtMost(visible.lastIndex), onClose = { viewerIndex = -1 })
         }
     }
 }

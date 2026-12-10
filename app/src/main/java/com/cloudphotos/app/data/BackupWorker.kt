@@ -127,6 +127,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 setProgress(progress(done, pending.size, failed))
                 if (foreground) updateNotification(done, pending.size, failed)
             }
+            if (done > failed) IndexWorker.enqueue(applicationContext, afterCurrent = true)   // make new photos searchable
             Result.success(workDataOf(KEY_DONE to done - failed, KEY_FAILED to failed))
         } catch (e: B2Exception) {
             if (e.status in 500..599 || e.status == 429) Result.retry()

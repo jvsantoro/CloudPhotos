@@ -8,6 +8,7 @@ import coil.disk.DiskCache
 import com.cloudphotos.app.data.AppSettings
 import com.cloudphotos.app.data.B2Client
 import com.cloudphotos.app.data.PhotoRepository
+import com.cloudphotos.app.data.SearchIndex
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -21,6 +22,7 @@ class CloudPhotosApp : Application(), ImageLoaderFactory {
     }
     val settings by lazy { AppSettings(this) }
     val repository by lazy { PhotoRepository(this, B2Client(http, settings), settings) }
+    val searchIndex by lazy { SearchIndex(this) }
 
     /** Images are cached on the phone so each cloud photo is fetched only once. */
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)

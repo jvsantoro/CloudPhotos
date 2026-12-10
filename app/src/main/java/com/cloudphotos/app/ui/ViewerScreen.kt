@@ -52,9 +52,8 @@ import com.cloudphotos.app.data.RemotePhoto
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ViewerScreen(vm: MainViewModel, state: UiState, startIndex: Int, onClose: () -> Unit) {
+fun ViewerScreen(vm: MainViewModel, state: UiState, items: List<RemotePhoto>, startIndex: Int, onClose: () -> Unit) {
     val ctx = LocalContext.current
-    val items = state.remote
     val pager = rememberPagerState(initialPage = startIndex) { items.size }
     var zoomed by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }

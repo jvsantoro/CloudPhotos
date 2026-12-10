@@ -12,8 +12,8 @@ android {
         applicationId = "com.cloudphotos.app"
         minSdk = 30          // Android 11+
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
     }
 
     // A fixed key so every build can be installed over the previous one.
@@ -64,4 +64,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
+    // On-device photo search: what's in each photo, and text in it. Runs on the phone, offline.
+    implementation("com.google.mlkit:image-labeling:17.0.9")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }
