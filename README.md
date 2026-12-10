@@ -20,7 +20,7 @@ photos and videos to **your own free Backblaze B2 cloud storage**.
 ## Why Backblaze B2
 - First **10 GB free**, no credit card needed to sign up.
 - Simple key-based access: no Google Cloud project or app registration to set up.
-- After 10 GB it costs about $6 per TB per month, so you only pay if you go over.
+- After 10 GB it costs about $6.95 per TB per month, so you only pay if you go over.
 - Your photos stay private: the bucket is private and only your key can read it.
 
 ## One-time cloud setup (about 5 minutes)

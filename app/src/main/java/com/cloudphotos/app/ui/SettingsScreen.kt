@@ -26,6 +26,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 private const val FREE_BYTES = 10L * 1000 * 1000 * 1000   // B2: first 10 GB free
+private const val PRICE_PER_TB = 6.95                       // B2 pay-as-you-go, US$ per TB per month (2026)
+
+/** Backblaze counts storage in decimal GB (1 GB = 1,000,000,000 bytes). */
+private fun formatGb(bytes: Long) = String.format(java.util.Locale.US, "%.2f GB", bytes / 1e9)
 
 @Composable
 fun SettingsScreen(vm: MainViewModel, state: UiState, modifier: Modifier) {
@@ -41,9 +45,18 @@ fun SettingsScreen(vm: MainViewModel, state: UiState, modifier: Modifier) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Cloud storage", style = MaterialTheme.typography.titleMedium)
                 Text("Backblaze B2 · bucket \"${state.session?.bucketName ?: "…"}\"")
-                LinearProgressIndicator(progress = { (used.toFloat() / FREE_BYTES).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                Text("${formatSize(used)} used of 10 GB free · ${state.remote.size} items")
-                if (used > FREE_BYTES) Text("Over the free 10 GB: Backblaze bills about \$6 per TB per month for the extra.", color = MaterialTheme.colorScheme.error)
+                if (used <= FREE_BYTES) {
+                    LinearProgressIndicator(progress = { (used.toFloat() / FREE_BYTES).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    Text("${formatGb(used)} used of 10 GB free · ${state.remote.size} items")
+                } else {
+                    val cost = (used - FREE_BYTES) / 1e12 * PRICE_PER_TB
+                    Text("${formatGb(used)} used · ${state.remote.size} items")
+                    Text(
+                        "First 10 GB free · about " + String.format(java.util.Locale.US, "US\$%.2f", cost) +
+                            " a month for the rest (US\$$PRICE_PER_TB per TB). Your Backblaze Billing page shows the exact amount.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
         Card(Modifier.fillMaxWidth()) {
