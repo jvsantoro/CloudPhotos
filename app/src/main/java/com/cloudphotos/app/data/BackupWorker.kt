@@ -62,7 +62,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             .setSilent(true)
             .setContentIntent(open)
             .addAction(
-                android.R.drawable.ic_menu_close_clear_cancel, "Stop",
+                android.R.drawable.ic_media_pause, "Pause",
                 WorkManager.getInstance(applicationContext).createCancelPendingIntent(id),
             )
             .build()
@@ -73,14 +73,14 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     override suspend fun getForegroundInfo() = foregroundInfo(0, 0, 0)
 
-    /** Becomes a foreground service. Android refuses this for some work started in the background;
-     *  then the backup carries on as ordinary background work. */
-    private suspend fun goForeground(): Boolean = try {
-        setForeground(foregroundInfo(0, 0, 0)); true
+    /** Becomes a foreground service; returns null on success, else Android's reason for refusing.
+     *  If refused, the backup carries on as ordinary background work. */
+    private suspend fun goForeground(): String? = try {
+        setForeground(foregroundInfo(0, 0, 0)); null
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        false
+        "${e.javaClass.simpleName}: ${e.message ?: "no details"}".take(300)
     }
 
     private fun updateNotification(done: Int, total: Int, failed: Int, force: Boolean = false) {
@@ -94,7 +94,12 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val repo = (applicationContext as CloudPhotosApp).repository
         if (repo.settings.credentials() == null) return Result.failure()
         val onlyIds = inputData.getLongArray(KEY_IDS)?.toSet()
-        val foreground = goForeground()
+        val fgError = goForeground()
+        val foreground = fgError == null
+        fun progress(done: Int, total: Int, failed: Int) = Data.Builder()
+            .putInt(KEY_DONE, done).putInt(KEY_TOTAL, total).putInt(KEY_FAILED, failed)
+            .putBoolean(KEY_FOREGROUND, foreground).putString(KEY_FG_ERROR, fgError)
+            .build()
         return try {
             val remote = repo.listRemote().associateBy { it.fileName }
             val pending = LocalMediaSource.query(applicationContext)
@@ -102,7 +107,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 .filter { !repo.isBackedUp(it, remote) }
             var done = 0
             var failed = 0
-            setProgress(workDataOf(KEY_DONE to 0, KEY_TOTAL to pending.size))
+            setProgress(progress(0, pending.size, 0))
             if (foreground) updateNotification(0, pending.size, 0, force = true)
             for (m in pending) {
                 if (isStopped) return Result.retry()   // e.g. lost Wi-Fi; resumes automatically, skipping what's done
@@ -119,7 +124,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     failed++
                 }
                 done++
-                setProgress(workDataOf(KEY_DONE to done, KEY_TOTAL to pending.size, KEY_FAILED to failed))
+                setProgress(progress(done, pending.size, failed))
                 if (foreground) updateNotification(done, pending.size, failed)
             }
             Result.success(workDataOf(KEY_DONE to done - failed, KEY_FAILED to failed))
@@ -137,6 +142,8 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         const val KEY_TOTAL = "total"
         const val KEY_FAILED = "failed"
         const val KEY_ERROR = "error"
+        const val KEY_FOREGROUND = "foreground"
+        const val KEY_FG_ERROR = "fgError"
         const val MANUAL = "manual-backup"
         const val AUTO = "auto-backup"
         private const val CHANNEL = "backup"

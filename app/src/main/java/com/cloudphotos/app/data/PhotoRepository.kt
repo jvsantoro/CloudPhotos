@@ -10,6 +10,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Size
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -39,6 +41,10 @@ data class RemotePhoto(
  *   thumbs/2026/12/1765300000000_IMG_1234.jpg.jpg   a small preview, so browsing is fast and cheap
  */
 class PhotoRepository(private val context: Context, val b2: B2Client, val settings: AppSettings) {
+
+    /** Each finished upload, so the screens update live without asking the cloud again. */
+    private val _uploads = MutableSharedFlow<RemotePhoto>(extraBufferCapacity = 256)
+    val uploads = _uploads.asSharedFlow()
 
     suspend fun listRemote(): List<RemotePhoto> =
         b2.listAll(PHOTOS).map { f ->
@@ -111,6 +117,7 @@ class PhotoRepository(private val context: Context, val b2: B2Client, val settin
         val f = b2.upload(name, m.mime, length, hash, info) { open(m) }
         settings.recordUpload(m.id, m.size)
         RemotePhoto(f.fileId, f.fileName, m.name, f.size, m.mime, m.takenMillis, thumbId)
+            .also { _uploads.tryEmit(it) }
     }
 
     suspend fun delete(p: RemotePhoto) {

@@ -23,8 +23,19 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** [waiting] means the backup is paused and will resume by itself (e.g. no connection yet). */
-data class BackupProgress(val running: Boolean, val done: Int, val total: Int, val waiting: Boolean = false)
+/**
+ * [waiting]: paused, and will resume by itself (e.g. no connection yet).
+ * [foreground]: running with a notification, so Android keeps it going.
+ * [foregroundError]: why Android refused the notification, if it did.
+ */
+data class BackupProgress(
+    val running: Boolean,
+    val done: Int,
+    val total: Int,
+    val waiting: Boolean = false,
+    val foreground: Boolean = true,
+    val foregroundError: String? = null,
+)
 
 data class UiState(
     val configured: Boolean = false,
@@ -66,7 +77,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val running = info.state == WorkInfo.State.RUNNING || info.state == WorkInfo.State.ENQUEUED
                 val p = info.progress
                 _state.update {
-                    it.copy(backup = BackupProgress(running, p.getInt(BackupWorker.KEY_DONE, 0), p.getInt(BackupWorker.KEY_TOTAL, 0), info.state == WorkInfo.State.ENQUEUED && info.runAttemptCount > 0))
+                    it.copy(
+                        backup = BackupProgress(
+                            running = running,
+                            done = p.getInt(BackupWorker.KEY_DONE, 0),
+                            total = p.getInt(BackupWorker.KEY_TOTAL, 0),
+                            waiting = info.state == WorkInfo.State.ENQUEUED && info.runAttemptCount > 0,
+                            foreground = p.getBoolean(BackupWorker.KEY_FOREGROUND, true),
+                            foregroundError = p.getString(BackupWorker.KEY_FG_ERROR),
+                        )
+                    )
                 }
                 if (wasRunning && info.state.isFinished) {
                     when (info.state) {
@@ -76,11 +96,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             say(if (failed == 0) "Backup complete: $ok uploaded" else "Backup done: $ok uploaded, $failed failed")
                         }
                         WorkInfo.State.FAILED -> say("Backup failed: " + (info.outputData.getString(BackupWorker.KEY_ERROR) ?: "unknown error"))
+                        WorkInfo.State.CANCELLED -> say("Backup paused. Tap Back up now to continue where it left off.")
                         else -> {}
                     }
                     refreshRemote()
                 }
                 wasRunning = running
+            }
+        }
+        // Add each photo to the cloud list as soon as its upload finishes (backed-up count,
+        // storage used and the Cloud tab all update live).
+        viewModelScope.launch {
+            repo.uploads.collect { p ->
+                _state.update { st ->
+                    if (st.remote.any { it.fileName == p.fileName }) st
+                    else st.copy(remote = (st.remote + p).sortedByDescending { it.takenMillis })
+                }
+                recomputeBackedUp()
             }
         }
     }
@@ -166,6 +198,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---- phone actions ----
 
     fun backupAll() = BackupWorker.runNow(getApplication<Application>())
+
+    /** Stops the running backup. Starting it again skips everything already uploaded. */
+    fun pauseBackup() {
+        WorkManager.getInstance(getApplication<Application>()).cancelUniqueWork(BackupWorker.MANUAL)
+    }
 
     fun backupSelected(ids: Collection<Long>) = BackupWorker.runNow(getApplication<Application>(), ids.toLongArray())
 

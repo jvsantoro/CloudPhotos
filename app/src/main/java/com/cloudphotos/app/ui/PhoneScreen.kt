@@ -2,9 +2,11 @@ package com.cloudphotos.app.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -80,9 +84,23 @@ fun PhoneScreen(vm: MainViewModel, state: UiState, modifier: Modifier) {
     }
     // Ask once for notifications, so backup progress can be shown while the app is in the background.
     // The backup runs either way.
+    fun notifAllowed() = Build.VERSION.SDK_INT < 33 ||
+        ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    var notifOk by remember { mutableStateOf(notifAllowed()) }
     var pendingBackup by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        pendingBackup?.invoke(); pendingBackup = null
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        notifOk = notifAllowed()
+        val action = pendingBackup
+        pendingBackup = null
+        if (action != null) action()
+        else if (!ok) {
+            // Android won't ask again once you've said no: open the app's notification settings instead.
+            runCatching {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                )
+            }
+        }
     }
     fun startBackup(action: () -> Unit) {
         val needAsk = Build.VERSION.SDK_INT >= 33 &&
@@ -92,7 +110,9 @@ fun PhoneScreen(vm: MainViewModel, state: UiState, modifier: Modifier) {
     // Re-check permission and reload phone photos every time the app comes to the front.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) vm.onPermission(granted()) }
+        val obs = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_RESUME) { vm.onPermission(granted()); notifOk = notifAllowed() }
+        }
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
     }
@@ -160,10 +180,33 @@ fun PhoneScreen(vm: MainViewModel, state: UiState, modifier: Modifier) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                         Text("Checking what needs backing up…", style = MaterialTheme.typography.bodySmall)
                     }
+                    if (!notifOk) {
+                        Text(
+                            "Notifications are off, so you won't see backup progress outside the app.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextButton({ notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
+                            Text("Turn on notifications")
+                        }
+                    }
+                    if (!b.foreground && b.foregroundError != null) {
+                        Text(
+                            "Android didn't allow the background notification, so the backup may pause when you " +
+                                "leave the app. Reason: ${b.foregroundError}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button({ startBackup { vm.backupAll() } }, enabled = !state.backup.running && state.remoteLoaded && backed < total) {
-                        Icon(Icons.Default.CloudUpload, null); Text("  Back up now")
+                    if (state.backup.running) {
+                        OutlinedButton({ vm.pauseBackup() }) {
+                            Icon(Icons.Default.Pause, null); Text("  Pause")
+                        }
+                    } else {
+                        Button({ startBackup { vm.backupAll() } }, enabled = state.remoteLoaded && backed < total) {
+                            Icon(Icons.Default.CloudUpload, null); Text("  Back up now")
+                        }
                     }
                     FilledTonalButton({ toDelete = candidates }, enabled = candidates.isNotEmpty() && !state.backup.running) {
                         Icon(Icons.Default.CleaningServices, null); Text("  Free up space")
