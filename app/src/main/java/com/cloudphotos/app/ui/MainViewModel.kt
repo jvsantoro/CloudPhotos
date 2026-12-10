@@ -1,0 +1,240 @@
+package com.cloudphotos.app.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.core.content.FileProvider
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import com.cloudphotos.app.CloudPhotosApp
+import com.cloudphotos.app.data.B2Client
+import com.cloudphotos.app.data.B2Credentials
+import com.cloudphotos.app.data.BackupWorker
+import com.cloudphotos.app.data.LocalMedia
+import com.cloudphotos.app.data.LocalMediaSource
+import com.cloudphotos.app.data.RemotePhoto
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class BackupProgress(val running: Boolean, val done: Int, val total: Int)
+
+data class UiState(
+    val configured: Boolean = false,
+    val hasPermission: Boolean = false,
+    val local: List<LocalMedia> = emptyList(),
+    val remote: List<RemotePhoto> = emptyList(),
+    val backedUpIds: Set<Long> = emptySet(),
+    val remoteLoaded: Boolean = false,
+    val loadingRemote: Boolean = false,
+    val busy: String? = null,                 // e.g. "Deleting 3 items…"
+    val backup: BackupProgress = BackupProgress(false, 0, 0),
+    val session: B2Client.Session? = null,
+    val autoBackup: Boolean = false,
+    val wifiOnly: Boolean = true,
+)
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+    private val repo = (app as CloudPhotosApp).repository
+    private val settings = repo.settings
+
+    private val _state = MutableStateFlow(
+        UiState(
+            configured = settings.credentials() != null,
+            autoBackup = settings.autoBackup,
+            wifiOnly = settings.wifiOnly,
+        )
+    )
+    val state = _state.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages = _messages.asSharedFlow()
+
+    init {
+        if (_state.value.configured) refreshRemote()
+        viewModelScope.launch {
+            var wasRunning = false
+            WorkManager.getInstance(app).getWorkInfosForUniqueWorkFlow(BackupWorker.MANUAL).collect { infos ->
+                val info = infos.firstOrNull() ?: return@collect
+                val running = info.state == WorkInfo.State.RUNNING || info.state == WorkInfo.State.ENQUEUED
+                val p = info.progress
+                _state.update {
+                    it.copy(backup = BackupProgress(running, p.getInt(BackupWorker.KEY_DONE, 0), p.getInt(BackupWorker.KEY_TOTAL, 0)))
+                }
+                if (wasRunning && info.state.isFinished) {
+                    when (info.state) {
+                        WorkInfo.State.SUCCEEDED -> {
+                            val ok = info.outputData.getInt(BackupWorker.KEY_DONE, 0)
+                            val failed = info.outputData.getInt(BackupWorker.KEY_FAILED, 0)
+                            say(if (failed == 0) "Backup complete: $ok uploaded" else "Backup done: $ok uploaded, $failed failed")
+                        }
+                        WorkInfo.State.FAILED -> say("Backup failed: " + (info.outputData.getString(BackupWorker.KEY_ERROR) ?: "unknown error"))
+                        else -> {}
+                    }
+                    refreshRemote()
+                }
+                wasRunning = running
+            }
+        }
+    }
+
+    private fun say(msg: String) { _messages.tryEmit(msg) }
+
+    private fun friendly(e: Throwable) = e.message ?: e.javaClass.simpleName
+
+    // ---- setup ----
+
+    fun saveCredentials(keyId: String, appKey: String, bucket: String, onDone: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            settings.saveCredentials(B2Credentials(keyId, appKey, bucket))
+            repo.b2.reset()
+            try {
+                val s = repo.b2.session(force = true)
+                _state.update { it.copy(configured = true, session = s) }
+                say("Connected to bucket \"${s.bucketName}\"")
+                refreshRemote()
+                onDone(true)
+            } catch (e: Exception) {
+                settings.clearCredentials()
+                say("Could not connect: ${friendly(e)}")
+                onDone(false)
+            }
+        }
+    }
+
+    fun signOut() {
+        settings.clearCredentials()
+        repo.b2.reset()
+        BackupWorker.schedule(getApplication<Application>(), false, true)
+        _state.update { UiState(hasPermission = it.hasPermission, local = it.local) }
+    }
+
+    fun setAutoBackup(enabled: Boolean, wifiOnly: Boolean) {
+        settings.autoBackup = enabled
+        settings.wifiOnly = wifiOnly
+        BackupWorker.schedule(getApplication<Application>(), enabled, wifiOnly)
+        _state.update { it.copy(autoBackup = enabled, wifiOnly = wifiOnly) }
+    }
+
+    // ---- loading ----
+
+    fun onPermission(granted: Boolean) {
+        _state.update { it.copy(hasPermission = granted) }
+        if (granted) refreshLocal()
+    }
+
+    fun refreshLocal() {
+        if (!_state.value.hasPermission) return
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) { LocalMediaSource.query(getApplication<Application>()) }
+            _state.update { it.copy(local = items) }
+            recomputeBackedUp()
+        }
+    }
+
+    fun refreshRemote() {
+        if (!_state.value.configured) return
+        viewModelScope.launch {
+            _state.update { it.copy(loadingRemote = true) }
+            try {
+                val s = repo.b2.session()
+                val list = repo.listRemote()
+                _state.update { it.copy(remote = list, session = s, remoteLoaded = true) }
+                recomputeBackedUp()
+            } catch (e: Exception) {
+                say("Could not load cloud photos: ${friendly(e)}")
+            } finally {
+                _state.update { it.copy(loadingRemote = false) }
+            }
+        }
+    }
+
+    private fun recomputeBackedUp() {
+        val s = _state.value
+        val byName = s.remote.associateBy { it.fileName }
+        val ids = s.local.filter { repo.isBackedUp(it, byName) }.map { it.id }.toSet()
+        _state.update { it.copy(backedUpIds = ids) }
+    }
+
+    // ---- phone actions ----
+
+    fun backupAll() = BackupWorker.runNow(getApplication<Application>())
+
+    fun backupSelected(ids: Collection<Long>) = BackupWorker.runNow(getApplication<Application>(), ids.toLongArray())
+
+    /** Phone items that are confirmed to be safely in the cloud (only valid once the cloud list loaded). */
+    fun freeUpCandidates(): List<LocalMedia> {
+        val s = _state.value
+        if (!s.remoteLoaded) return emptyList()
+        return s.local.filter { it.id in s.backedUpIds }
+    }
+
+    fun onPhoneItemsDeleted(count: Int) {
+        if (count > 0) say("Freed up space: deleted $count item(s) from this phone")
+        refreshLocal()
+    }
+
+    // ---- cloud actions ----
+
+    private fun runBusy(label: String, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = label) }
+            try { block() } catch (e: Exception) { say(friendly(e)) } finally { _state.update { it.copy(busy = null) } }
+        }
+    }
+
+    fun deleteRemote(items: List<RemotePhoto>) = runBusy("Deleting ${items.size} from cloud…") {
+        var n = 0
+        for (p in items) { repo.delete(p); n++ }
+        val ids = items.map { it.fileId }.toSet()
+        _state.update { st -> st.copy(remote = st.remote.filterNot { it.fileId in ids }) }
+        recomputeBackedUp()
+        say("Deleted $n item(s) from the cloud")
+    }
+
+    fun downloadRemote(items: List<RemotePhoto>) = runBusy("Downloading ${items.size}…") {
+        for (p in items) repo.downloadToPhone(p)
+        say("Saved ${items.size} item(s) to Pictures/Cloud Photos")
+        refreshLocal()
+    }
+
+    /** Downloads the files and hands back content:// URIs for a share sheet. */
+    fun prepareShareFiles(items: List<RemotePhoto>, onReady: (List<Uri>, String) -> Unit) = runBusy("Preparing to share…") {
+        repo.clearShareCache()
+        val ctx = getApplication<Application>()
+        val uris = items.map { p ->
+            FileProvider.getUriForFile(ctx, ctx.packageName + ".files", repo.downloadForSharing(p))
+        }
+        val mime = when {
+            items.all { it.isVideo } -> "video/*"
+            items.none { it.isVideo } -> "image/*"
+            else -> "*/*"
+        }
+        onReady(uris, mime)
+    }
+
+    fun prepareShareLinks(items: List<RemotePhoto>, onReady: (String) -> Unit) = runBusy("Creating link…") {
+        val links = items.map { repo.shareLink(it) }
+        onReady(links.joinToString("\n"))
+    }
+
+    fun openVideo(p: RemotePhoto, onReady: (String) -> Unit) = runBusy("Opening video…") {
+        onReady(repo.b2.shareLink(p.fileName, seconds = 3600))
+    }
+
+    fun thumbUrl(p: RemotePhoto): String? {
+        val s = _state.value.session ?: return null
+        return repo.b2.fileUrl(s, if (p.thumbId != null) p.thumbName else p.fileName)
+    }
+
+    fun fullUrl(p: RemotePhoto): String? {
+        val s = _state.value.session ?: return null
+        return repo.b2.fileUrl(s, p.fileName)
+    }
+}
