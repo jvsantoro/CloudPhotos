@@ -136,8 +136,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- setup ----
 
+    /** The saved Backblaze details, for showing and editing in Settings. */
+    fun credentials(): B2Credentials? = settings.credentials()
+
     fun saveCredentials(keyId: String, appKey: String, bucket: String, onDone: (Boolean) -> Unit) {
         viewModelScope.launch {
+            val previous = settings.credentials()
             settings.saveCredentials(B2Credentials(keyId, appKey, bucket))
             repo.b2.reset()
             try {
@@ -148,8 +152,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 refreshRemote()
                 onDone(true)
             } catch (e: Exception) {
-                settings.clearCredentials()
-                say("Could not connect: ${friendly(e)}")
+                // Editing: put back the details that worked. First setup: nothing to keep.
+                if (previous != null) settings.saveCredentials(previous) else settings.clearCredentials()
+                repo.b2.reset()
+                say("Could not connect: ${friendly(e)}" + if (previous != null) ". Your previous details were kept." else "")
                 onDone(false)
             }
         }
