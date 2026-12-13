@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayCircle
@@ -119,6 +121,7 @@ fun PhoneScreen(vm: MainViewModel, state: UiState, modifier: Modifier) {
 
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var toDelete by remember { mutableStateOf<List<LocalMedia>?>(null) }
+    var toDeleteAny by remember { mutableStateOf<List<LocalMedia>?>(null) }
     var pendingDeleteCount by remember { mutableStateOf(0) }
 
     val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
@@ -144,6 +147,10 @@ fun PhoneScreen(vm: MainViewModel, state: UiState, modifier: Modifier) {
                 navigationIcon = { IconButton({ selected = emptySet() }) { Icon(Icons.Default.Close, "Clear selection") } },
                 actions = {
                     IconButton({ val ids = selected; startBackup { vm.backupSelected(ids) }; selected = emptySet() }) { Icon(Icons.Default.CloudUpload, "Back up") }
+                    IconButton({ selected = state.local.map { it.id }.toSet() }) {
+                        Icon(Icons.Default.SelectAll, "Select all")
+                    }
+                    IconButton({ toDeleteAny = selItems }) { Icon(Icons.Default.Delete, "Delete from phone") }
                     IconButton({ toDelete = safe }, enabled = safe.isNotEmpty()) {
                         Icon(Icons.Default.CleaningServices, "Free up space")
                     }
@@ -243,6 +250,29 @@ fun PhoneScreen(vm: MainViewModel, state: UiState, modifier: Modifier) {
                 }
             }
         }
+    }
+
+    toDeleteAny?.let { items ->
+        val notBackedUp = items.count { it.id !in state.backedUpIds }
+        AlertDialog(
+            onDismissRequest = { toDeleteAny = null },
+            title = { Text("Delete from phone?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Delete ${items.size} item(s) (${formatSize(items.sumOf { it.size })}) from this phone. This can't be undone.")
+                    if (notBackedUp > 0) Text(
+                        if (notBackedUp == items.size)
+                            "None of these are backed up. They will be gone for good."
+                        else
+                            "$notBackedUp of these are NOT backed up and will be gone for good. " +
+                                "The other ${items.size - notBackedUp} stay safe in the Cloud tab.",
+                        color = MaterialTheme.colorScheme.error,
+                    ) else Text("All of them are backed up and stay in the Cloud tab.")
+                }
+            },
+            confirmButton = { TextButton({ toDeleteAny = null; startFreeUp(items) }) { Text("Delete") } },
+            dismissButton = { TextButton({ toDeleteAny = null }) { Text("Cancel") } },
+        )
     }
 
     toDelete?.let { items ->

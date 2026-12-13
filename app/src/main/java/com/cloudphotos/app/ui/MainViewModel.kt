@@ -234,7 +234,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun onPhoneItemsDeleted(count: Int) {
-        if (count > 0) say("Freed up space: deleted $count item(s) from this phone")
+        if (count > 0) say("Deleted $count item(s) from this phone")
         refreshLocal()
     }
 
