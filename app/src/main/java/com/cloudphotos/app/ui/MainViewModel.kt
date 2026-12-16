@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.cloudphotos.app.CloudPhotosApp
+import com.cloudphotos.app.data.Album
 import com.cloudphotos.app.data.B2Client
 import com.cloudphotos.app.data.B2Credentials
 import com.cloudphotos.app.data.BackupWorker
@@ -22,6 +23,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -57,6 +60,8 @@ data class UiState(
     val autoBackup: Boolean = false,
     val filter: CloudFilter = CloudFilter(),
     val indexedCount: Int = 0,          // cloud photos made searchable so far
+    val albums: List<Album> = emptyList(),
+    val albumsLoaded: Boolean = false,
     val wifiOnly: Boolean = true,
 )
 
@@ -200,6 +205,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val list = repo.listRemote()
                 _state.update { it.copy(remote = list, session = s, remoteLoaded = true) }
                 recomputeBackedUp()
+                loadAlbums()
             } catch (e: Exception) {
                 say("Could not load cloud photos: ${friendly(e)}")
             } finally {
@@ -253,6 +259,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val ids = items.map { it.fileId }.toSet()
         _state.update { st -> st.copy(remote = st.remote.filterNot { it.fileId in ids }) }
         recomputeBackedUp()
+        val names = items.map { it.fileName }.toSet()
+        if (_state.value.albums.any { a -> a.files.any { it in names } }) {
+            mutateAlbums { list -> list.map { a -> a.copy(files = a.files.filterNot { it in names }) } }
+        }
         say("Deleted $n item(s) from the cloud")
     }
 
@@ -284,6 +294,88 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openVideo(p: RemotePhoto, onReady: (String) -> Unit) = runBusy("Opening video…") {
         onReady(repo.b2.shareLink(p.fileName, seconds = 3600))
+    }
+
+    // ---- albums ----
+
+    private val albumLock = Mutex()
+
+    private suspend fun loadAlbums() {
+        try {
+            val albums = repo.loadAlbums()
+            _state.update { it.copy(albums = albums, albumsLoaded = true) }
+        } catch (e: Exception) {
+            say("Could not load albums: ${friendly(e)}")
+        }
+    }
+
+    /**
+     * Applies [change] to the album list and saves it to the cloud, one change at a time.
+     * Albums are always loaded first, so a save can never wipe out albums that failed to load.
+     */
+    private fun mutateAlbums(done: String? = null, change: (List<Album>) -> List<Album>) {
+        viewModelScope.launch {
+            albumLock.withLock {
+                try {
+                    if (!_state.value.albumsLoaded) {
+                        val loaded = repo.loadAlbums()
+                        _state.update { it.copy(albums = loaded, albumsLoaded = true) }
+                    }
+                    val before = _state.value.albums
+                    val after = change(before)
+                    if (after == before) return@withLock
+                    _state.update { it.copy(albums = after) }
+                    try {
+                        repo.saveAlbums(after)
+                        done?.let { say(it) }
+                    } catch (e: Exception) {
+                        _state.update { it.copy(albums = before) }
+                        throw e
+                    }
+                } catch (e: Exception) {
+                    say("Could not save albums: ${friendly(e)}")
+                }
+            }
+        }
+    }
+
+    fun createAlbum(name: String, files: List<String> = emptyList()) {
+        val clean = name.trim().ifEmpty { "New album" }
+        mutateAlbums(if (files.isEmpty()) "Created album \"$clean\"" else "Added ${files.size} to new album \"$clean\"") { list ->
+            list + Album(java.util.UUID.randomUUID().toString(), clean, System.currentTimeMillis(), files.distinct())
+        }
+    }
+
+    fun renameAlbum(id: String, name: String) {
+        val clean = name.trim().ifEmpty { return }
+        mutateAlbums { list -> list.map { if (it.id == id) it.copy(name = clean) else it } }
+    }
+
+    fun deleteAlbum(id: String) {
+        val name = _state.value.albums.firstOrNull { it.id == id }?.name ?: "album"
+        mutateAlbums("Deleted album \"$name\". The photos are still in your cloud.") { list -> list.filterNot { it.id == id } }
+    }
+
+    fun addToAlbum(id: String, files: List<String>) {
+        val album = _state.value.albums.firstOrNull { it.id == id } ?: return
+        val added = files.distinct().count { it !in album.files }
+        mutateAlbums(
+            if (added == 0) null else "Added $added to \"${album.name}\""
+        ) { list -> list.map { a -> if (a.id == id) a.copy(files = a.files + files.filter { it !in a.files }.distinct()) else a } }
+        if (added == 0) say("Already in \"${album.name}\"")
+    }
+
+    fun removeFromAlbum(id: String, files: List<String>) {
+        val set = files.toSet()
+        mutateAlbums("Removed ${set.size} from the album. They're still in your cloud.") { list ->
+            list.map { a -> if (a.id == id) a.copy(files = a.files.filterNot { it in set }) else a }
+        }
+    }
+
+    /** The cloud photos in [album], newest first (skipping any that were deleted). */
+    fun albumPhotos(s: UiState, album: Album): List<RemotePhoto> {
+        val byName = s.remote.associateBy { it.fileName }
+        return album.files.mapNotNull { byName[it] }.sortedByDescending { it.takenMillis }
     }
 
     // ---- search ----

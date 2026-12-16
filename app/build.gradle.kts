@@ -12,8 +12,8 @@ android {
         applicationId = "com.cloudphotos.app"
         minSdk = 30          // Android 11+
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.7"
         // Modern Android phones all use 64-bit ARM; leaving out the others keeps the APK small.
         ndk { abiFilters += listOf("arm64-v8a") }
     }

@@ -31,6 +31,8 @@ fun AppRoot(vm: MainViewModel) {
     val snackbar = remember { SnackbarHostState() }
     var tab by rememberSaveable { mutableStateOf(0) }
     var viewerIndex by rememberSaveable { mutableStateOf(-1) }
+    var openAlbumId by rememberSaveable { mutableStateOf<String?>(null) }   // album shown in the Cloud tab
+    var viewerAlbumId by rememberSaveable { mutableStateOf<String?>(null) } // null = all photos / search results
 
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
 
@@ -58,13 +60,22 @@ fun AppRoot(vm: MainViewModel) {
             val m = Modifier.padding(pad)
             when (tab) {
                 0 -> PhoneScreen(vm, state, m)
-                1 -> CloudScreen(vm, state, visible, m, onOpen = { viewerIndex = it })
+                1 -> CloudScreen(
+                    vm, state, visible, m,
+                    openAlbumId = openAlbumId,
+                    onOpenAlbum = { openAlbumId = it },
+                    onOpen = { albumId, index -> viewerAlbumId = albumId; viewerIndex = index },
+                )
                 else -> SettingsScreen(vm, state, m)
             }
         }
-        if (viewerIndex >= 0 && visible.isNotEmpty()) {
+        val viewerAlbum = state.albums.firstOrNull { it.id == viewerAlbumId }
+        val viewerItems = remember(viewerAlbum, state.remote, visible) {
+            if (viewerAlbum != null) vm.albumPhotos(state, viewerAlbum) else visible
+        }
+        if (viewerIndex >= 0 && viewerItems.isNotEmpty()) {
             BackHandler { viewerIndex = -1 }
-            ViewerScreen(vm, state, visible, viewerIndex.coerceAtMost(visible.lastIndex), onClose = { viewerIndex = -1 })
+            ViewerScreen(vm, state, viewerItems, viewerIndex.coerceAtMost(viewerItems.lastIndex), onClose = { viewerIndex = -1 })
         }
     }
 }

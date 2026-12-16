@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -59,6 +60,7 @@ fun ViewerScreen(vm: MainViewModel, state: UiState, items: List<RemotePhoto>, st
     var showInfo by remember { mutableStateOf(false) }
     var shareMenu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<RemotePhoto?>(null) }
+    var addToAlbum by remember { mutableStateOf<RemotePhoto?>(null) }
     val current = items.getOrNull(pager.currentPage.coerceAtMost(items.lastIndex))
 
     Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { detectTapGestures { } }) {
@@ -115,10 +117,21 @@ fun ViewerScreen(vm: MainViewModel, state: UiState, items: List<RemotePhoto>, st
                     }
                 }
                 IconButton({ current?.let { vm.downloadRemote(listOf(it)) } }) { Icon(Icons.Default.Download, "Download", tint = Color.White) }
+                IconButton({ addToAlbum = current }) { Icon(Icons.Default.LibraryAdd, "Add to album", tint = Color.White) }
                 IconButton({ showInfo = !showInfo }) { Icon(Icons.Default.Info, "Info", tint = Color.White) }
                 IconButton({ confirmDelete = current }) { Icon(Icons.Default.Delete, "Delete", tint = Color.White) }
             }
         }
+    }
+
+    addToAlbum?.let { p ->
+        AddToAlbumDialog(
+            albums = state.albums,
+            count = 1,
+            onPick = { a -> vm.addToAlbum(a.id, listOf(p.fileName)); addToAlbum = null },
+            onNew = { name -> vm.createAlbum(name, listOf(p.fileName)); addToAlbum = null },
+            onDismiss = { addToAlbum = null },
+        )
     }
 
     confirmDelete?.let { p ->

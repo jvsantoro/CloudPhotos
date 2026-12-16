@@ -164,6 +164,26 @@ class PhotoRepository(private val context: Context, val b2: B2Client, val settin
         file
     }
 
+    // ---- albums ----
+
+    /** Reads albums from the bucket (none yet is fine). */
+    suspend fun loadAlbums(): List<Album> = withContext(Dispatchers.IO) {
+        try {
+            var text = ""
+            b2.download(AlbumsJson.FILE) { input -> text = input.readBytes().decodeToString() }
+            AlbumsJson.parse(text)
+        } catch (e: B2Exception) {
+            if (e.status == 404) emptyList() else throw e
+        }
+    }
+
+    suspend fun saveAlbums(albums: List<Album>) {
+        val bytes = AlbumsJson.write(albums).toByteArray()
+        b2.upload(AlbumsJson.FILE, "application/json", bytes.size.toLong(), sha1(bytes.inputStream()), emptyMap()) {
+            bytes.inputStream()
+        }
+    }
+
     fun clearShareCache() {
         File(context.cacheDir, "shared").listFiles()?.forEach { it.delete() }
     }
